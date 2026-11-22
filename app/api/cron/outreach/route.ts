@@ -5,7 +5,8 @@ import { sendStep, sendOwner, syncReplies, syncJoins, type Contact } from "../..
 
 // Creator outreach, every 5 minutes. Syncs replies, bounces and creator sign-ups, then sends at most one email:
 // a due follow-up first, otherwise the next approved creator's first email. Sends Mon to Fri, 9:30 to 3:30 in each
-// creator's own time zone, at most 12 new and 35 total a day, 4 to 9 minutes apart. Nothing sends unless the owner has
+// creator's own time zone, at most 12 new and 35 total a day, 4 to 9 minutes apart. First emails go to creators the
+// owner has commented on (commented_at) before anyone approved without a comment. Nothing sends unless the owner has
 // turned sending on (and not paused) on whatyouate.app/creators/owner/outreach.
 // GET ?test=EMAIL (with the cron secret) sends all three emails to EMAIL as one thread, as a preview.
 export const maxDuration = 60;
@@ -32,6 +33,18 @@ function localParts(tz: string, d = new Date()) {
 function inWindow(tz: string) {
   const l = localParts(tz);
   return SEND_DAYS.has(l.wd) && l.hour >= WINDOW[0] && l.hour < WINDOW[1];
+}
+
+// Dillon, 2026-11-22: he approves a whole block at once and comments on each creator's latest post as he goes, so a
+// creator he has commented on gets their first email before one he hasn't. An uncommented creator only gets theirs when
+// no commented creator who is due a first email still has sending time left today in their own time zone.
+function warmFirst(a: Contact, b: Contact) {
+  return Number(!a.commented_at) - Number(!b.commented_at); // stable sort keeps block and position order within each
+}
+
+function sendTimeLeftToday(tz: string) {
+  const l = localParts(tz);
+  return SEND_DAYS.has(l.wd) && l.hour < WINDOW[1];
 }
 
 function due(p: Contact, dnc: Set<string>): number | null {
@@ -89,7 +102,7 @@ export async function GET(req: Request) {
   // Morning preview (8am Toronto, send days) and Friday summary (3pm Toronto) to the owner.
   const tor = localParts("America/Toronto");
   if (settings.live && !settings.paused && SEND_DAYS.has(tor.wd) && tor.hour >= 8 && settings.preview_on !== tor.date) {
-    const first = people.filter((p) => due(p, dnc) === 1).slice(0, FIRST_PER_DAY);
+    const first = people.filter((p) => due(p, dnc) === 1).sort(warmFirst).slice(0, FIRST_PER_DAY);
     const follow = people.filter((p) => (due(p, dnc) || 0) > 1);
     await sendOwner(`Outreach today: ${first.length} new, ${follow.length} follow-ups`,
       ["Going out from about 10:30 in each creator's time zone. Pause anytime on whatyouate.app/creators/owner/outreach.", "",
@@ -116,8 +129,10 @@ export async function GET(req: Request) {
   if (sentToday.length >= TOTAL_PER_DAY) return NextResponse.json({ ok: true, cap: "total", log });
   const firstCap = sentToday.filter((s) => s.step === 1).length >= FIRST_PER_DAY;
 
-  let queue = people.map((p) => ({ p, step: due(p, dnc) })).filter((x) => x.step && inWindow(x.p.tz)) as { p: Contact; step: number }[];
-  queue.sort((a, b) => b.step - a.step); // follow-ups first so threads stay on schedule
+  const warmWaiting = people.some((p) => due(p, dnc) === 1 && p.commented_at && sendTimeLeftToday(p.tz));
+  let queue = people.map((p) => ({ p, step: due(p, dnc) }))
+    .filter((x) => x.step && inWindow(x.p.tz) && !(x.step === 1 && warmWaiting && !x.p.commented_at)) as { p: Contact; step: number }[];
+  queue.sort((a, b) => b.step - a.step || warmFirst(a.p, b.p)); // follow-ups first so threads stay on schedule, then commented
   if (firstCap) queue = queue.filter((x) => x.step > 1);
   if (!queue.length) return NextResponse.json({ ok: true, nothingDue: true, log });
 

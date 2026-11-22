@@ -18,6 +18,7 @@ export type Sent = { step: number; id: string; ts: number };
 export type Contact = {
   id: string; first_name: string; email: string; instagram: string; tiktok: string;
   currency: "USD" | "CAD"; tz: string; hook: string; decision: string; status: string; sent: Sent[]; auto_reply: boolean;
+  commented_at?: string | null; // when the owner commented on the creator's latest post (first emails go to these first)
 };
 
 const PER_SUB = { USD: "$3.30 USD", CAD: "$4.50 CAD" } as const;
