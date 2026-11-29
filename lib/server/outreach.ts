@@ -145,6 +145,16 @@ export async function sendOwner(subjectLine: string, text: string) {
 }
 
 const AUTO_SUBJ = /^(automatic reply|auto(matic)?[- ]?reply|out of (the )?office|ooo\b|away from|on vacation|autoreply)/i;
+// Some inboxes send a "thank you for reaching out" note with no auto-reply headers and a plain "Re:" subject. It counts
+// as automatic only if it also lands within 2 minutes of one of our sends, which a person's reply would not.
+const CANNED_ACK = /^\W*(?:(?:hi|hello|hey)\b[^\n]{0,40}?[!,.]\s*)?thank(?:s| you) (?:so much )?for (?:reaching out|contacting|getting in touch|your (?:message|e-?mail|inquiry))/i;
+const INSTANT_MS = 2 * 60000;
+
+export function isInstantAck(body: string, arrived: Date | undefined, sent: Sent[]) {
+  if (!arrived || !CANNED_ACK.test(body.trim()) || /\bdillon\b/i.test(body.trim().slice(0, 80))) return false; // a canned note never knows the name
+  return sent.some((s) => arrived.getTime() - s.ts > -30000 && arrived.getTime() - s.ts < INSTANT_MS);
+}
+
 const NO_THANKS = /\b(no thanks|no thank you|not interested|unsubscribe|remove me|stop emailing|please stop|take me off)\b/i;
 
 /** Read new mail in Inbox and Junk and update statuses: replies, no thanks, bounces. Auto-replies are ignored. */
@@ -185,7 +195,8 @@ export async function syncReplies(db: SupabaseClient, people: Contact[]) {
           if (!who) continue;
           const h = mail.headers;
           const auto = (String(h.get("auto-submitted") || "no").toLowerCase() !== "no") || h.has("x-autoreply") || h.has("x-autorespond") ||
-            ["auto_reply", "bulk", "junk"].includes(String(h.get("precedence") || "").toLowerCase()) || AUTO_SUBJ.test(subj);
+            ["auto_reply", "bulk", "junk"].includes(String(h.get("precedence") || "").toLowerCase()) || AUTO_SUBJ.test(subj) ||
+            isInstantAck(textBody, mail.date, who.sent);
           if (auto) {
             if (!who.auto_reply) { await db.from("outreach_contacts").update({ auto_reply: true }).eq("id", who.id); who.auto_reply = true; }
             continue;
