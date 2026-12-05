@@ -157,6 +157,46 @@ export function isInstantAck(body: string, arrived: Date | undefined, sent: Sent
 
 const NO_THANKS = /\b(no thanks|no thank you|not interested|unsubscribe|remove me|stop emailing|please stop|take me off)\b/i;
 
+// ---- Replies for the owner's "Needs your reply" list (outreach_replies.sql) ----------------------------------------
+export type ReplyKind = "interested" | "pay" | "question" | "decline" | "other";
+const PAY_STRICT = /(\$\s?\d|\b(my rates?|rates? (are|is)|per (post|video|reel)|rate card|media kit)\b)/i;
+const PAY_WEAK = /\b(paid|pay you|sponsor(ed|ship)?|budget|compensat\w*|fee|fees)\b/i;
+const DECLINE = /\b(not interested|no thanks|no thank you|not something i need|not a fit|not right now|not at the moment|pass on this|unsubscribe|remove me|stop emailing|please stop|take me off)\b/i;
+const INTERESTED = /\b(interested|sounds (good|great|interesting)|love to|tell me more|sign me up|count me in|how does (it|this) work|send (me )?(the|a) (code|link))\b/i;
+
+export function classifyReply(text: string): ReplyKind {
+  if (PAY_STRICT.test(text)) return "pay";
+  if (DECLINE.test(text)) return "decline";
+  if (PAY_WEAK.test(text)) return "pay";
+  if (INTERESTED.test(text)) return "interested";
+  if (text.includes("?")) return "question";
+  return "other";
+}
+
+/** A starting point in Dillon's voice for the common cases. Null means "write your own". */
+export function suggestedReply(kind: ReplyKind, first: string): string | null {
+  if (kind === "pay") {
+    return `Hi ${first},\n\nThanks for sharing your rates. Paid posts aren't something we're doing right now, but the affiliate option is open any time, with no cost or commitment. You'd get the full app free plus 30% of every subscription that comes in through your code.\n\nDillon`;
+  }
+  if (kind === "interested") {
+    return `Hi ${first},\n\nThanks for getting back to me! You can join at whatyouate.app/creators. It takes about a minute and gives you your own code. The full app is free for you, and here's the link if you'd like to try it first: ${APP_STORE}\n\nDillon`;
+  }
+  return null;
+}
+
+/** What the person wrote, without the quoted thread underneath. */
+export function ownText(body: string) {
+  const lines = body.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^>/.test(l) || /^-{2,}\s*(original message|forwarded)/i.test(l)) break;
+    if (/^On .{3,}/.test(l) && (/wrote:\s*$/i.test(l) || /wrote:\s*$/i.test(lines[i + 1] || ""))) break;
+    out.push(l);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 700);
+}
+
 /** Read new mail in Inbox and Junk and update statuses: replies, no thanks, bounces. Auto-replies are ignored. */
 export async function syncReplies(db: SupabaseClient, people: Contact[]) {
   const sent = people.filter((p) => p.sent.length);
@@ -201,6 +241,19 @@ export async function syncReplies(db: SupabaseClient, people: Contact[]) {
             if (!who.auto_reply) { await db.from("outreach_contacts").update({ auto_reply: true }).eq("id", who.id); who.auto_reply = true; }
             continue;
           }
+          // Keep every human message from a creator for the owner's reply list, whatever their status is.
+          {
+            const msgId = (mail.messageId || "").replace(/[<>]/g, "");
+            const mine = ownText(textBody);
+            if (msgId && mine) {
+              const kind = classifyReply(mine);
+              await db.from("outreach_replies").upsert(
+                { contact_id: who.id, message_id: msgId, received_at: (mail.date || new Date()).toISOString(), subject: subj.slice(0, 200),
+                  excerpt: mine, kind, suggested: suggestedReply(kind, who.first_name), state: kind === "decline" ? "closed" : "open" },
+                { onConflict: "message_id", ignoreDuplicates: true },
+              );
+            }
+          }
           if (["replied", "opted_out", "joined"].includes(who.status)) continue;
           const own = textBody.split("\n").filter((l) => !l.startsWith(">")).join("\n").slice(0, 600);
           const now = new Date().toISOString();
@@ -215,6 +268,37 @@ export async function syncReplies(db: SupabaseClient, people: Contact[]) {
         }
       } finally {
         lock.release();
+      }
+    }
+    // A message from us to a creator after their reply means it has been answered. Only looked at while something is open.
+    const { data: open } = await db.from("outreach_replies").select("contact_id, received_at").eq("state", "open");
+    const oldest = new Map<string, number>();
+    for (const r of open || []) {
+      const t = Date.parse(String(r.received_at));
+      oldest.set(r.contact_id as string, Math.min(oldest.get(r.contact_id as string) ?? Infinity, t));
+    }
+    if (oldest.size) {
+      const lock = await client.getMailboxLock("Sent Messages").catch(() => null);
+      if (lock) {
+        try {
+          const uids = (await client.search({ since: new Date(Date.now() - 45 * 86400000) }, { uid: true })) || [];
+          if (uids.length) {
+            for await (const m of client.fetch(uids, { envelope: true }, { uid: true })) {
+              const when = m.envelope?.date ? new Date(m.envelope.date) : null;
+              if (!when || Number.isNaN(when.getTime())) continue;
+              for (const a of m.envelope?.to || []) {
+                const p = byEmail.get((a.address || "").toLowerCase());
+                const since = p ? oldest.get(p.id) : undefined;
+                if (!p || since === undefined || when.getTime() <= since) continue;
+                await db.from("outreach_replies").update({ state: "answered", answered_at: when.toISOString() })
+                  .eq("contact_id", p.id).eq("state", "open").lt("received_at", when.toISOString());
+                changes.push(`answered: ${p.email}`);
+              }
+            }
+          }
+        } finally {
+          lock.release();
+        }
       }
     }
   } finally {
