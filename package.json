@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "cf:build": "npx opennextjs-cloudflare && node scripts/cf-worker-copy.js",
-    "start": "next start"
+    "start": "next start",
+    "test:outreach": "node --experimental-strip-types --no-warnings --import ./tests/outreach/register.mjs --test-reporter=spec --test tests/outreach/*.test.ts",
+    "sim:outreach": "node --experimental-strip-types --no-warnings --import ./tests/outreach/register.mjs tests/outreach/sim.ts"
   },
   "dependencies": {
     "@capacitor/core": "^8.3.0",

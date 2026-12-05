@@ -2,6 +2,7 @@ import nodemailer from "nodemailer";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { classifyMail, findWho, isGmailHost, LEGACY_INBOX, mailLike, scrub, type InboxCfg } from "./outreach_schedule";
 
 // Creator outreach email: the three messages, the signature, and sending/reading through iCloud (contact@whatyouate.app
 // is an iCloud+ custom-domain address on the owner's Apple ID). The schedule lives in app/api/cron/outreach.
@@ -14,7 +15,7 @@ const ICLOUD_PASS = () => process.env.ICLOUD_APP_PASSWORD || "";
 const FONT = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif";
 const APP_STORE = "https://apps.apple.com/app/id6762287393";
 
-export type Sent = { step: number; id: string; ts: number };
+export type Sent = { step: number; id: string; ts: number; inbox?: string; complaint?: boolean }; // inbox: which mailbox sent it (multi-inbox mode)
 export type Contact = {
   id: string; first_name: string; email: string; instagram: string; tiktok: string;
   currency: "USD" | "CAD"; tz: string; hook: string; decision: string; status: string; sent: Sent[]; auto_reply: boolean;
@@ -89,26 +90,44 @@ export function bodyHtml(step: number, c: Pick<Contact, "first_name" | "currency
   );
 }
 
-function transport() {
+// A mailbox other than the legacy iCloud one (multi-inbox mode). The legacy iCloud inbox has `legacy: true` or no value at all.
+export type Mailbox = Pick<InboxCfg, "name" | "address" | "domain" | "display_name" | "smtp_host" | "smtp_port" | "imap_host" | "imap_port" | "user" | "pass">;
+const isCustom = (b?: Partial<InboxCfg> | null): b is Mailbox => !!b && !b.legacy && b.name !== LEGACY_INBOX && !!b.smtp_host;
+
+function transport(box?: Mailbox | null) {
+  if (box) {
+    return nodemailer.createTransport({
+      host: box.smtp_host, port: box.smtp_port, secure: box.smtp_port === 465, requireTLS: box.smtp_port !== 465,
+      auth: { user: box.user, pass: box.pass },
+    });
+  }
   return nodemailer.createTransport({
     host: "smtp.mail.me.com", port: 587, secure: false, requireTLS: true,
     auth: { user: ICLOUD_USER(), pass: ICLOUD_PASS() },
   });
 }
 
-async function imap() {
-  const client = new ImapFlow({ host: "imap.mail.me.com", port: 993, secure: true, auth: { user: ICLOUD_USER(), pass: ICLOUD_PASS() }, logger: false });
+async function imap(box?: Mailbox | null) {
+  const client = box
+    ? new ImapFlow({ host: box.imap_host, port: box.imap_port, secure: box.imap_port !== 143, auth: { user: box.user, pass: box.pass }, logger: false })
+    : new ImapFlow({ host: "imap.mail.me.com", port: 993, secure: true, auth: { user: ICLOUD_USER(), pass: ICLOUD_PASS() }, logger: false });
+  if (box) client.on("error", () => {}); // a dropped connection must not crash the cron; the awaited call reports it
   await client.connect();
   return client;
 }
 
-function msgId() {
-  return `<${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 12)}@whatyouate.app>`;
+function msgId(domain = "whatyouate.app") {
+  return `<${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 12)}@${domain}>`;
 }
 
-/** Send one email of the sequence (step 1, 2 or 3) and keep a copy in Sent. Returns the Message-ID. */
-export async function sendStep(c: Pick<Contact, "first_name" | "email" | "currency" | "hook">, step: number, thread: Sent[]) {
-  const id = msgId();
+/** Send one email of the sequence (step 1, 2 or 3) and keep a copy in Sent. Returns the Message-ID.
+ *  With no `inbox` this is the legacy iCloud sender, byte for byte as before. With an inbox (multi-inbox mode) it sends
+ *  through that inbox: From, Reply-To, Message-ID domain, SMTP and List-Unsubscribe all use it. */
+export async function sendStep(c: Pick<Contact, "first_name" | "email" | "currency" | "hook">, step: number, thread: Sent[], inbox?: Partial<InboxCfg> | null) {
+  const box = isCustom(inbox) ? inbox : null;
+  const fromAddr = box ? box.address : FROM_ADDR;
+  const fromHeader = box ? `${box.display_name} <${box.address}>` : FROM;
+  const id = msgId(box?.domain);
   let text = bodyText(step, c);
   let quoted = "";
   const headers: Record<string, string> = {};
@@ -116,24 +135,26 @@ export async function sendStep(c: Pick<Contact, "first_name" | "email" | "curren
     headers["In-Reply-To"] = thread[thread.length - 1].id;
     headers["References"] = thread.map((t) => t.id).join(" ");
     const when = new Intl.DateTimeFormat("en-US", { timeZone: "America/Toronto", weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(thread[0].ts));
-    text += `\n\nOn ${when}, WhatYouAte <${FROM_ADDR}> wrote:\n` + bodyText(1, c).split("\n").map((l) => (l ? "> " + l : ">")).join("\n");
+    text += `\n\nOn ${when}, WhatYouAte <${fromAddr}> wrote:\n` + bodyText(1, c).split("\n").map((l) => (l ? "> " + l : ">")).join("\n");
     // a plain grey block, not a cite blockquote (iPhone Mail colours those purple)
-    quoted = `<div style="margin-top:24px;color:#666666;font-size:13px;line-height:19px;">On ${esc(when)}, WhatYouAte &lt;${FROM_ADDR}&gt; wrote:</div>` +
+    quoted = `<div style="margin-top:24px;color:#666666;font-size:13px;line-height:19px;">On ${esc(when)}, WhatYouAte &lt;${fromAddr}&gt; wrote:</div>` +
       `<div style="margin:8px 0 0 0;padding-left:12px;border-left:2px solid #DDDDDD;">${bodyHtml(1, c)}</div>`;
   }
-  const t = transport();
+  if (box) headers["List-Unsubscribe"] = `<mailto:${box.address}?subject=unsubscribe>`;
+  const t = transport(box);
   const opts = {
-    from: FROM, to: c.email, replyTo: FROM_ADDR, messageId: id, headers,
+    from: fromHeader, to: c.email, replyTo: fromAddr, messageId: id, headers,
     subject: step === 1 ? subject(c) : "Re: " + subject(c), text, html: bodyHtml(step, c, quoted),
   };
   await t.sendMail(opts);
+  if (box && isGmailHost(box.smtp_host)) return id; // Google keeps its own copy of what it sends
   try {
     // build the same message as raw bytes and save it to Sent so it shows in Mail like a normal email
     const raw = await new Promise<Buffer>((res, rej) =>
       nodemailer.createTransport({ streamTransport: true, buffer: true }).sendMail(opts, (e, info) => (e ? rej(e) : res(info.message as Buffer))));
-    const box = await imap();
-    await box.append("Sent Messages", raw, ["\\Seen"]);
-    await box.logout();
+    const mb = await imap(box);
+    await mb.append("Sent Messages", raw, ["\\Seen"]);
+    await mb.logout();
   } catch (e) {
     console.log("[outreach] could not save to Sent", (e as Error).message);
   }
@@ -197,18 +218,47 @@ export function ownText(body: string) {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 700);
 }
 
-/** Read new mail in Inbox and Junk and update statuses: replies, no thanks, bounces. Auto-replies are ignored. */
-export async function syncReplies(db: SupabaseClient, people: Contact[]) {
+const GMAIL_SPAM = "[Gmail]/Spam";
+const GMAIL_SENT = "[Gmail]/Sent Mail";
+
+/** Read new mail in Inbox and Junk and update statuses: replies, no thanks, bounces. Auto-replies are ignored.
+ *  With no `boxes` this reads the one legacy iCloud mailbox exactly as before. With boxes (multi-inbox mode) it reads every
+ *  one of them (Inbox and Junk/Spam, plus Sent for the answered check), also detects bounces and spam complaints, and
+ *  an unreadable inbox is logged and skipped so the others still sync. */
+export async function syncReplies(db: SupabaseClient, people: Contact[], boxes?: Mailbox[]) {
   const sent = people.filter((p) => p.sent.length);
   if (!sent.length) return [];
+  const changes: string[] = [];
+  if (!boxes) {
+    await syncBox(db, people, null, changes);
+    return changes;
+  }
+  for (const box of boxes) {
+    try {
+      await syncBox(db, people, box, changes);
+    } catch (e) {
+      changes.push(`sync error (${box.name}): ${scrub((e as Error).message || "failed", [box.pass])}`);
+    }
+  }
+  return changes;
+}
+
+async function syncBox(db: SupabaseClient, people: Contact[], mb: Mailbox | null, changes: string[]) {
+  const multi = !!mb;
+  const sent = people.filter((p) => p.sent.length);
   const byId = new Map<string, Contact>();
   for (const p of sent) for (const s of p.sent) byId.set(s.id.replace(/[<>]/g, ""), p);
   const byEmail = new Map(sent.map((p) => [p.email, p]));
-  const since = new Date(Math.min(...sent.map((p) => p.sent[0].ts)) - 86400000);
-  const changes: string[] = [];
-  const client = await imap();
+  // legacy: everything sent so far. multi: this inbox's own sends (replies come back to the inbox that sent), plus a day.
+  const mine = mb ? sent.filter((p) => p.sent.some((s) => (s.inbox || LEGACY_INBOX) === mb.name)) : sent;
+  if (!mine.length) return;
+  const firstTs = mb ? Math.min(...mine.flatMap((p) => p.sent.filter((s) => (s.inbox || LEGACY_INBOX) === mb.name).map((s) => s.ts))) : Math.min(...sent.map((p) => p.sent[0].ts));
+  const since = new Date(firstTs - 86400000);
+  const gmail = !!mb && isGmailHost(mb.imap_host);
+  const folders = ["INBOX", gmail ? GMAIL_SPAM : "Junk"];
+  const client = await imap(mb);
   try {
-    for (const box of ["INBOX", "Junk"]) {
+    for (const box of folders) {
       const lock = await client.getMailboxLock(box).catch(() => null);
       if (!lock) continue;
       try {
@@ -223,7 +273,31 @@ export async function syncReplies(db: SupabaseClient, people: Contact[]) {
           let who: Contact | undefined;
           for (const [mid, p] of byId) if (refs.includes(mid)) { who = p; break; }
           const subj = (mail.subject || "").replace(/^(re|fwd?):\s*/i, "");
-          if (/^(mailer-daemon|postmaster)/.test(from) || /delivery status notification|undeliverable|returned mail/i.test(mail.subject || "")) {
+          if (multi) {
+            // multi-inbox mode: complaints, bounces (incl. delivery-status reports, blocked, rejected, policy), delay notices
+            const like = mailLike(mail);
+            const kind = classifyMail(like, new Set(byEmail.keys()));
+            if (kind === "delay") continue;
+            if (kind === "complaint" || kind === "bounce") {
+              const target = findWho(like, refs, sent);
+              if (!target) { changes.push(`unmatched ${kind} in ${mb!.name}`); continue; }
+              const now = new Date().toISOString();
+              if (kind === "complaint") {
+                if (target.status === "opted_out" && target.sent[target.sent.length - 1]?.complaint) continue;
+                const marked = target.sent.map((t, i) => (i === target.sent.length - 1 ? { ...t, complaint: true } : t));
+                const r1 = await db.from("outreach_contacts").update({ status: "opted_out", status_at: now, sent: marked }).eq("id", target.id);
+                const r2 = await db.from("outreach_dnc").upsert({ email: target.email });
+                if (r1.error || r2.error) changes.push(`ALERT: could not record complaint for ${target.email}: ${(r1.error || r2.error)!.message}`);
+                target.status = "opted_out"; target.sent = marked;
+                changes.push(`ALERT: spam complaint: ${target.email}`);
+              } else if (target.status !== "bounced") {
+                const r = await db.from("outreach_contacts").update({ status: "bounced", status_at: now }).eq("id", target.id);
+                if (r.error) changes.push(`ALERT: could not record bounce for ${target.email}: ${r.error.message}`);
+                target.status = "bounced"; changes.push(`bounced: ${target.email}`);
+              }
+              continue;
+            }
+          } else if (/^(mailer-daemon|postmaster)/.test(from) || /delivery status notification|undeliverable|returned mail/i.test(mail.subject || "")) {
             who = who || [...byId.entries()].find(([mid]) => textBody.includes(mid))?.[1] || sent.find((p) => textBody.toLowerCase().includes(p.email));
             if (who && who.status !== "bounced") {
               await db.from("outreach_contacts").update({ status: "bounced", status_at: new Date().toISOString() }).eq("id", who.id);
@@ -244,12 +318,12 @@ export async function syncReplies(db: SupabaseClient, people: Contact[]) {
           // Keep every human message from a creator for the owner's reply list, whatever their status is.
           {
             const msgId = (mail.messageId || "").replace(/[<>]/g, "");
-            const mine = ownText(textBody);
-            if (msgId && mine) {
-              const kind = classifyReply(mine);
+            const own = ownText(textBody);
+            if (msgId && own) {
+              const kind = classifyReply(own);
               await db.from("outreach_replies").upsert(
                 { contact_id: who.id, message_id: msgId, received_at: (mail.date || new Date()).toISOString(), subject: subj.slice(0, 200),
-                  excerpt: mine, kind, suggested: suggestedReply(kind, who.first_name), state: kind === "decline" ? "closed" : "open" },
+                  excerpt: own, kind, suggested: suggestedReply(kind, who.first_name), state: kind === "decline" ? "closed" : "open" },
                 { onConflict: "message_id", ignoreDuplicates: true },
               );
             }
@@ -278,7 +352,7 @@ export async function syncReplies(db: SupabaseClient, people: Contact[]) {
       oldest.set(r.contact_id as string, Math.min(oldest.get(r.contact_id as string) ?? Infinity, t));
     }
     if (oldest.size) {
-      const lock = await client.getMailboxLock("Sent Messages").catch(() => null);
+      const lock = await client.getMailboxLock(gmail ? GMAIL_SENT : "Sent Messages").catch(() => null);
       if (lock) {
         try {
           const uids = (await client.search({ since: new Date(Date.now() - 45 * 86400000) }, { uid: true })) || [];
@@ -304,7 +378,6 @@ export async function syncReplies(db: SupabaseClient, people: Contact[]) {
   } finally {
     await client.logout().catch(() => {});
   }
-  return changes;
 }
 
 /** Anyone who joined the creator program (by email or Instagram/TikTok handle) gets nothing more. */

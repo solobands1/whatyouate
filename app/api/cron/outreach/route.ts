@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { creatorsAdmin, postCards } from "../../../../lib/server/creators";
 import { COLORS } from "../../../../lib/server/discord";
-import { sendStep, sendOwner, syncReplies, syncJoins, type Contact } from "../../../../lib/server/outreach";
+import { sendStep, sendOwner, syncReplies, syncJoins, FROM_ADDR, type Contact, type Mailbox } from "../../../../lib/server/outreach";
+import {
+  SEND_DAYS, FIRST_PER_DAY, localParts, warmFirst, dueStep, legacyQueue, legacyNext, parseOutreachEnv, legacyFollowInbox, withLegacyFollow,
+  planTick, executeSends, readState, noteResume, tripwireReasons, capFor, LEGACY_INBOX, scrub,
+  type MultiConfig, type InboxStateDoc,
+} from "../../../../lib/server/outreach_schedule";
 
 // Creator outreach, every 5 minutes. Syncs replies, bounces and creator sign-ups, then sends at most one email:
 // a due follow-up first, otherwise the next approved creator's first email. Sends Mon to Fri, 9:30 to 3:30 in each
@@ -15,45 +20,7 @@ export const dynamic = "force-dynamic";
 // came back stale (the Oct 30 settings row with sending off). Every read here must hit the database.
 export const fetchCache = "force-no-store";
 
-const SEND_DAYS = new Set([1, 2, 3, 4, 5]); // Mon to Fri (Dillon, 2026-11-20: about 50 new creators a week)
-const WINDOW: [number, number] = [9.5, 15.5]; // 9:30 to 3:30 in the creator's time zone
-const FIRST_PER_DAY = 12; // raised from 8 on 2026-11-20 (Dillon OK); next step 15 if bounces and complaints stay low
-const TOTAL_PER_DAY = 35; // first emails plus day-4 and day-10 follow-ups
-const FOLLOW_DAYS = [4, 10];
-
-function localParts(tz: string, d = new Date()) {
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit" })
-      .formatToParts(d).map((x) => [x.type, x.value]),
-  );
-  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(p.weekday);
-  return { wd, hour: Number(p.hour) + Number(p.minute) / 60, date: `${p.year}-${p.month}-${p.day}` };
-}
-
-function inWindow(tz: string) {
-  const l = localParts(tz);
-  return SEND_DAYS.has(l.wd) && l.hour >= WINDOW[0] && l.hour < WINDOW[1];
-}
-
-// Dillon, 2026-11-22: he approves a whole block at once and comments on each creator's latest post as he goes, so a
-// creator he has commented on gets their first email before one he hasn't. An uncommented creator only gets theirs when
-// no commented creator who is due a first email still has sending time left today in their own time zone.
-function warmFirst(a: Contact, b: Contact) {
-  return Number(!a.commented_at) - Number(!b.commented_at); // stable sort keeps block and position order within each
-}
-
-function sendTimeLeftToday(tz: string) {
-  const l = localParts(tz);
-  return SEND_DAYS.has(l.wd) && l.hour < WINDOW[1];
-}
-
-function due(p: Contact, dnc: Set<string>): number | null {
-  if (p.decision !== "approve" || dnc.has(p.email)) return null;
-  if (!p.sent.length) return p.status === "queued" ? 1 : null;
-  if (p.status !== "sent" || p.sent.length >= 3) return null;
-  const days = (Date.now() - p.sent[0].ts) / 86400000;
-  return days >= FOLLOW_DAYS[p.sent.length - 1] ? p.sent.length + 1 : null;
-}
+const due = (p: Contact, dnc: Set<string>) => dueStep(p, dnc, Date.now());
 
 export async function GET(req: Request) {
   if (req.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -62,14 +29,27 @@ export async function GET(req: Request) {
   if (!process.env.ICLOUD_APP_PASSWORD || !process.env.ICLOUD_MAIL_USER) {
     return NextResponse.json({ error: "ICLOUD_MAIL_USER / ICLOUD_APP_PASSWORD not set" }, { status: 500 });
   }
+  // Multi-inbox mode is on only when OUTREACH_INBOXES is set. Absent or blank: the legacy single-mailbox path below,
+  // unchanged. A bad value refuses to send (and says why, never with a password) instead of falling back.
+  const parsed = parseOutreachEnv({ OUTREACH_INBOXES: process.env.OUTREACH_INBOXES, OUTREACH_SETTINGS: process.env.OUTREACH_SETTINGS });
+  if (parsed.mode === "invalid") {
+    console.error("[outreach] OUTREACH_INBOXES / OUTREACH_SETTINGS invalid, not sending:", parsed.errors.join("; "));
+    return NextResponse.json({ ok: false, error: "OUTREACH_INBOXES config is invalid, nothing was sent", problems: parsed.errors }, { status: 500 });
+  }
   const url = new URL(req.url);
   const test = url.searchParams.get("test");
   if (test) {
     const c = { first_name: "Alex", email: test.toLowerCase(), currency: "USD" as const,
       hook: "Your morning gut-health reels caught my attention because we align on a lot, especially paying attention to how food makes you feel." };
-    const thread: { step: number; id: string; ts: number }[] = [];
-    for (const step of [1, 2, 3]) thread.push({ step, id: await sendStep(c, step, thread), ts: Date.now() });
-    return NextResponse.json({ ok: true, test: test, sent: 3 });
+    const thread: { step: number; id: string; ts: number; inbox?: string }[] = [];
+    const pick = parsed.mode === "multi"
+      ? parsed.cfg.inboxes.find((i) => i.name === url.searchParams.get("inbox")) || parsed.cfg.inboxes.find((i) => i.enabled)
+      : undefined;
+    for (const step of [1, 2, 3]) {
+      const id = await sendStep(c, step, thread, pick);
+      thread.push({ step, id, ts: Date.now(), ...(pick ? { inbox: pick.name } : {}) });
+    }
+    return NextResponse.json({ ok: true, test: test, sent: 3, ...(pick ? { inbox: pick.name } : {}) });
   }
 
   const db = creatorsAdmin();
@@ -81,28 +61,68 @@ export async function GET(req: Request) {
   const dnc = new Set((dncRows || []).map((r) => r.email as string));
   const log: string[] = [];
 
+  // ---- multi-inbox setup (nothing below runs in legacy mode) ----
+  let cfg: MultiConfig | null = null;
+  let boxes: Mailbox[] | undefined;
+  const hasState = Object.prototype.hasOwnProperty.call(settings, "inbox_state"); // the column from supabase/outreach_inboxes.sql
+  const state: InboxStateDoc = readState(settings.inbox_state);
+  const persist = async () => {
+    if (!hasState) return; // column not applied yet: keep working, just without saved counters
+    const r = await db.from("outreach_settings").update({ inbox_state: state }).eq("id", 1);
+    if (r.error) log.push("could not save inbox_state: " + r.error.message);
+  };
+  if (parsed.mode === "multi") {
+    cfg = parsed.cfg;
+    const icloud: Mailbox = { name: LEGACY_INBOX, address: FROM_ADDR, domain: "whatyouate.app", display_name: "WhatYouAte", smtp_host: "smtp.mail.me.com", smtp_port: 587,
+      imap_host: "imap.mail.me.com", imap_port: 993, user: process.env.ICLOUD_MAIL_USER || "", pass: process.env.ICLOUD_APP_PASSWORD || "" };
+    // Threads started from the iCloud mailbox before multi-inbox mode finish from it (follow-ups only, never new first emails).
+    const hasOld = people.some((p) => p.sent.some((t) => !t.inbox));
+    if (hasOld) cfg = withLegacyFollow(cfg, legacyFollowInbox(FROM_ADDR, icloud.user));
+    boxes = [...cfg.inboxes.filter((i) => !i.legacy), ...(hasOld ? [icloud] : [])];
+    if (noteResume(state, !!settings.paused, Date.now())) { log.push("resume noticed: trip-wire now counts from this moment"); await persist(); }
+  }
+  const secrets = parsed.mode === "multi" ? parsed.cfg.inboxes.flatMap((i) => [i.pass, i.user]) : [];
+
+  const trip = async (reasons: string[]) => {
+    if (settings.paused) return;
+    settings.paused = true;
+    state.meta.tripped_at = Date.now();
+    for (const r of reasons) { console.error("[outreach] ALERT: outreach paused:", r); log.push("ALERT: outreach paused: " + r); }
+    const r = await db.from("outreach_settings").update({ paused: true }).eq("id", 1);
+    if (r.error) log.push("ALERT: could not save the pause: " + r.error.message);
+    await persist();
+    await postCards([{ title: "Outreach paused automatically", color: COLORS.blue, description: reasons.map((x) => "• " + x).join("\n") + "\nIt stays paused until you resume it on the owner page." }]).catch(() => {});
+  };
+  const checkTrip = async () => {
+    if (!cfg) return;
+    const reasons = tripwireReasons(people, cfg, state);
+    if (reasons.length) await trip(reasons);
+  };
+
   // Sync every 15 minutes, and always right before a send.
   const syncDue = !settings.last_sync || Date.now() - new Date(settings.last_sync).getTime() > 14 * 60000;
   const sync = async () => {
     try {
-      log.push(...(await syncReplies(db, people)), ...(await syncJoins(db, people)));
+      log.push(...(await syncReplies(db, people, boxes)), ...(await syncJoins(db, people)));
       await db.from("outreach_settings").update({ last_sync: new Date().toISOString() }).eq("id", 1);
+      await checkTrip();
       return true;
     } catch (e) {
-      log.push("sync error: " + (e as Error).message);
+      log.push("sync error: " + scrub((e as Error).message, secrets));
       return false;
     }
   };
   if (syncDue) await sync();
-  const news = log.filter((l) => /^(replied|joined|no thanks)/.test(l));
-  if (news.length) {
+  const news = log.filter((l) => /^(replied|joined|no thanks|ALERT)/.test(l));
+  if (news.length && !(cfg && news.every((l) => l.startsWith("ALERT: outreach paused")))) {
     await postCards([{ title: "✉️ Outreach Update", color: COLORS.blue, description: news.map((n) => "• " + n).join("\n") }]).catch(() => {});
   }
 
   // Morning preview (8am Toronto, send days) and Friday summary (3pm Toronto) to the owner.
   const tor = localParts("America/Toronto");
   if (settings.live && !settings.paused && SEND_DAYS.has(tor.wd) && tor.hour >= 8 && settings.preview_on !== tor.date) {
-    const first = people.filter((p) => due(p, dnc) === 1).sort(warmFirst).slice(0, FIRST_PER_DAY);
+    const rampTotal = cfg ? cfg.inboxes.filter((i) => !i.followOnly && i.enabled && !state.inboxes[i.name]?.disabled).reduce((a, i) => a + capFor(i, tor.date), 0) : FIRST_PER_DAY;
+    const first = people.filter((p) => due(p, dnc) === 1).sort(warmFirst).slice(0, Math.max(1, rampTotal));
     const follow = people.filter((p) => (due(p, dnc) || 0) > 1);
     await sendOwner(`Outreach today: ${first.length} new, ${follow.length} follow-ups`,
       ["Going out from about 10:30 in each creator's time zone. Pause anytime on whatyouate.app/creators/owner/outreach.", "",
@@ -122,22 +142,42 @@ export async function GET(req: Request) {
   }
 
   if (!settings.live || settings.paused) return NextResponse.json({ ok: true, live: settings.live, paused: settings.paused, log });
+
+  // ---- multi-inbox send: up to max_per_tick sends from different inboxes ----
+  if (cfg) {
+    const plan0 = planTick({ people, dnc, cfg, state, now: Date.now() });
+    log.push(...plan0.notes);
+    if (!plan0.sends.length) { await persist(); return NextResponse.json({ ok: true, nothingDue: true, log }); }
+    let plan = plan0;
+    if (!syncDue) {
+      if (!(await sync())) return NextResponse.json({ ok: false, skipped: "pre-send sync failed", log });
+      if (settings.paused) return NextResponse.json({ ok: true, paused: true, log });
+      plan = planTick({ people, dnc, cfg, state, now: Date.now() }); // statuses may have changed in the sync
+    }
+    await executeSends(plan.sends, cfg, state, {
+      send: (d) => sendStep(d.contact, d.step, d.contact.sent, d.inbox),
+      save: async (p, sent, status) => {
+        const r = await db.from("outreach_contacts").update({ sent, status, status_at: new Date().toISOString() }).eq("id", p.id);
+        if (!r.error) await db.from("outreach_settings").update({ last_send: new Date().toISOString() }).eq("id", 1);
+        return r.error ? r.error.message : null;
+      },
+      trip, persist, paused: () => !!settings.paused, log: (l) => log.push(l), now: () => Date.now(), secrets,
+    });
+    await persist();
+    await checkTrip();
+    return NextResponse.json({ ok: true, log });
+  }
+
+  // ---- legacy single-mailbox send (unchanged behaviour) ----
   if (settings.last_send && Date.now() - new Date(settings.last_send).getTime() < settings.next_gap_s * 1000) return NextResponse.json({ ok: true, waiting: true, log });
 
-  const today = localParts("America/Toronto").date;
-  const sentToday = people.flatMap((p) => p.sent).filter((s) => localParts("America/Toronto", new Date(s.ts)).date === today);
-  if (sentToday.length >= TOTAL_PER_DAY) return NextResponse.json({ ok: true, cap: "total", log });
-  const firstCap = sentToday.filter((s) => s.step === 1).length >= FIRST_PER_DAY;
-
-  const warmWaiting = people.some((p) => due(p, dnc) === 1 && p.commented_at && sendTimeLeftToday(p.tz));
-  let queue = people.map((p) => ({ p, step: due(p, dnc) }))
-    .filter((x) => x.step && inWindow(x.p.tz) && !(x.step === 1 && warmWaiting && !x.p.commented_at)) as { p: Contact; step: number }[];
-  queue.sort((a, b) => b.step - a.step || warmFirst(a.p, b.p)); // follow-ups first so threads stay on schedule, then commented
-  if (firstCap) queue = queue.filter((x) => x.step > 1);
+  const lq = legacyQueue(people, dnc, Date.now());
+  if (lq.cap) return NextResponse.json({ ok: true, cap: "total", log });
+  const queue = lq.queue;
   if (!queue.length) return NextResponse.json({ ok: true, nothingDue: true, log });
 
   if (!syncDue && !(await sync())) return NextResponse.json({ ok: false, skipped: "pre-send sync failed", log });
-  const next = queue.find((x) => due(x.p, dnc) === x.step);
+  const next = legacyNext(queue, dnc, Date.now());
   if (!next) return NextResponse.json({ ok: true, nothingDue: true, log });
 
   const { p, step } = next;
