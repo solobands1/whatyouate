@@ -161,7 +161,7 @@ const NO_THANKS = /\b(no thanks|no thank you|not interested|unsubscribe|remove m
 export type ReplyKind = "interested" | "pay" | "question" | "decline" | "other";
 const PAY_STRICT = /(\$\s?\d|\b(my rates?|rates? (are|is)|per (post|video|reel)|rate card|media kit)\b)/i;
 const PAY_WEAK = /\b(paid|pay you|sponsor(ed|ship)?|budget|compensat\w*|fee|fees)\b/i;
-const DECLINE = /\b(not interested|no thanks|no thank you|not something i need|not a fit|not right now|not at the moment|pass on this|unsubscribe|remove me|stop emailing|please stop|take me off)\b/i;
+const DECLINE = /\b(not interested|no thanks|no thank you|not something (that )?i (need|want|use)|not a (good |right )?fit|not right now|not at the moment|pass on this|unsubscribe|remove me|stop emailing|please stop|take me off)\b|thank you for the offer,? but|\b(i|we) (will|have to|must|am going to|are going to) (pass|decline)\b/i;
 const INTERESTED = /\b(interested|sounds (good|great|interesting)|love to|tell me more|sign me up|count me in|how does (it|this) work|send (me )?(the|a) (code|link))\b/i;
 
 export function classifyReply(text: string): ReplyKind {
