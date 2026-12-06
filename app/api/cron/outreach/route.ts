@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { creatorsAdmin, postCards } from "../../../../lib/server/creators";
 import { COLORS } from "../../../../lib/server/discord";
-import { sendStep, sendOwner, syncReplies, syncJoins, FROM_ADDR, type Contact, type Mailbox } from "../../../../lib/server/outreach";
+import { sendStep, sendOwner, syncReplies, syncJoins, sendApprovedReplies, FROM_ADDR, type Contact, type Mailbox } from "../../../../lib/server/outreach";
 import {
   SEND_DAYS, FIRST_PER_DAY, SENDER_TZ, localParts, warmFirst, dueStep, legacyQueue, legacyNext, parseOutreachEnv, legacyFollowInbox, withLegacyFollow,
   planTick, executeSends, readState, noteResume, tripwireReasons, capFor, LEGACY_INBOX, scrub,
@@ -141,9 +141,20 @@ export async function GET(req: Request) {
     await postCards([{ title: "✉️ Outreach Update", color: COLORS.blue, description: news.map((n) => "• " + n).join("\n") }]).catch(() => {});
   }
 
+  // Answers the owner approved on the Outreach page go out now, whether or not new outreach is paused.
+  try { await sendApprovedReplies(db, people, boxes, log); } catch (e) { log.push("reply send error: " + scrub((e as Error).message, secrets)); }
+
+  // Optional: no per-creator review. With OUTREACH_AUTO_APPROVE=1 every creator the owner has not skipped counts as approved.
+  const autoApprove = process.env.OUTREACH_AUTO_APPROVE === "1";
+  if (autoApprove && people.some((p) => p.decision === "pending")) {
+    const r = await db.from("outreach_contacts").update({ decision: "approve" }).eq("decision", "pending");
+    if (r.error) log.push("could not auto-approve: " + r.error.message);
+    else for (const p of people) if (p.decision === "pending") p.decision = "approve";
+  }
+
   // Morning preview (8am Toronto, send days) and Friday summary (3pm Toronto) to the owner.
   const tor = localParts("America/Toronto");
-  if (settings.live && !settings.paused && SEND_DAYS.has(tor.wd) && tor.hour >= 8 && settings.preview_on !== tor.date) {
+  if (!autoApprove && settings.live && !settings.paused && SEND_DAYS.has(tor.wd) && tor.hour >= 8 && settings.preview_on !== tor.date) {
     const rampTotal = cfg ? cfg.inboxes.filter((i) => !i.followOnly && i.enabled && !state.inboxes[i.name]?.disabled).reduce((a, i) => a + capFor(i, tor.date), 0) : FIRST_PER_DAY;
     const first = people.filter((p) => due(p, dnc) === 1).sort(warmFirst).slice(0, Math.max(1, rampTotal));
     const follow = people.filter((p) => (due(p, dnc) || 0) > 1);

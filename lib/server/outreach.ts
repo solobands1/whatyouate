@@ -153,12 +153,68 @@ export async function sendStep(c: Pick<Contact, "first_name" | "email" | "curren
     const raw = await new Promise<Buffer>((res, rej) =>
       nodemailer.createTransport({ streamTransport: true, buffer: true }).sendMail(opts, (e, info) => (e ? rej(e) : res(info.message as Buffer))));
     const mb = await imap(box);
-    await mb.append("Sent Messages", raw, ["\\Seen"]);
+    await mb.append(sentFolder(box), raw, ["\\Seen"]);
     await mb.logout();
   } catch (e) {
     console.log("[outreach] could not save to Sent", (e as Error).message);
   }
   return id;
+}
+
+/** Send the owner's approved answer to a creator's reply, in the same thread, from the inbox that emailed them.
+ *  With no `inbox` it goes through the legacy iCloud mailbox (threads started before multi-inbox mode). Returns the Message-ID. */
+export async function sendReply(c: Pick<Contact, "email">, text: string, re: { subject: string; messageId: string }, thread: Sent[], inbox?: Partial<InboxCfg> | null) {
+  const box = isCustom(inbox) ? inbox : null;
+  const fromAddr = box ? box.address : FROM_ADDR;
+  const fromHeader = box ? `${box.display_name} <${box.address}>` : FROM;
+  const id = msgId(box?.domain);
+  const theirs = re.messageId.startsWith("<") ? re.messageId : `<${re.messageId}>`;
+  const headers: Record<string, string> = { "In-Reply-To": theirs, References: [...thread.map((t) => t.id), theirs].join(" ") };
+  if (box) headers["List-Unsubscribe"] = `<mailto:${box.address}?subject=unsubscribe>`;
+  const opts = { from: fromHeader, to: c.email, replyTo: fromAddr, messageId: id, headers, subject: /^re:/i.test(re.subject) ? re.subject : "Re: " + (re.subject || "Hello"), text };
+  await transport(box).sendMail(opts);
+  if (box && isGmailHost(box.smtp_host)) return id;
+  try {
+    const raw = await new Promise<Buffer>((res, rej) =>
+      nodemailer.createTransport({ streamTransport: true, buffer: true }).sendMail(opts, (e, info) => (e ? rej(e) : res(info.message as Buffer))));
+    const mb = await imap(box);
+    await mb.append(sentFolder(box), raw, ["\\Seen"]);
+    await mb.logout();
+  } catch (e) {
+    console.log("[outreach] could not save reply to Sent", (e as Error).message);
+  }
+  return id;
+}
+
+/** Replies the owner approved on the Outreach page (state 'sending'). Claims each row first so two runs can never send the
+ *  same one twice, sends it, then marks it answered. A failure is saved as 'send_failed' with the reason, never retried by itself. */
+export async function sendApprovedReplies(db: SupabaseClient, people: Contact[], boxes: Mailbox[] | undefined, log: string[]) {
+  const { data: rows, error } = await db.from("outreach_replies").select("*").eq("state", "sending").is("send_error", null).order("approved_at").limit(3);
+  if (error || !rows?.length) return;
+  for (const r of rows) {
+    const claim = await db.from("outreach_replies").update({ send_error: "sending" }).eq("id", r.id).eq("state", "sending").is("send_error", null).select("id");
+    if (claim.error || !claim.data?.length) continue;
+    const p = people.find((x) => x.id === r.contact_id);
+    const fail = async (why: string) => {
+      await db.from("outreach_replies").update({ state: "send_failed", send_error: why.slice(0, 300) }).eq("id", r.id);
+      log.push(`reply to ${p?.first_name || "a creator"} failed: ${why.slice(0, 160)}`);
+    };
+    if (!p) { await fail("creator not found"); continue; }
+    if (p.status === "opted_out" || p.status === "bounced") { await fail("they opted out or bounced, so nothing was sent"); continue; }
+    const text = String(r.approved_text || "").trim();
+    if (!text) { await fail("no reply text"); continue; }
+    const inboxName = p.sent.length ? p.sent[0].inbox || LEGACY_INBOX : null;
+    const box = boxes ? boxes.find((b) => b.name === inboxName) : undefined;
+    if (boxes && inboxName && inboxName !== LEGACY_INBOX && !box) { await fail(`the inbox that emailed them (${inboxName}) is not set up`); continue; }
+    try {
+      await sendReply(p, text, { subject: String(r.subject || ""), messageId: String(r.message_id || "") }, p.sent, box && box.name !== LEGACY_INBOX ? box : null);
+      const now = new Date().toISOString();
+      await db.from("outreach_replies").update({ state: "answered", answered_at: now, sent_at: now, send_error: null }).eq("id", r.id);
+      log.push(`sent your reply to ${p.first_name}`);
+    } catch (e) {
+      await fail(scrub((e as Error).message || "send failed", box ? [box.pass, box.user] : []));
+    }
+  }
 }
 
 export async function sendOwner(subjectLine: string, text: string) {
@@ -220,6 +276,10 @@ export function ownText(body: string) {
 
 const GMAIL_SPAM = "[Gmail]/Spam";
 const GMAIL_SENT = "[Gmail]/Sent Mail";
+const isPrivateEmail = (h?: string) => /(^|\.)privateemail\.com$/i.test(h || "");
+/** Folder names differ by provider: iCloud "Junk" and "Sent Messages", Gmail "[Gmail]/...", Namecheap Private Email "Spam" and "Sent". */
+const sentFolder = (box?: { imap_host: string } | null) => (box && isGmailHost(box.imap_host) ? GMAIL_SENT : box && isPrivateEmail(box.imap_host) ? "Sent" : "Sent Messages");
+const spamFolder = (box?: { imap_host: string } | null) => (box && isGmailHost(box.imap_host) ? GMAIL_SPAM : box && isPrivateEmail(box.imap_host) ? "Spam" : "Junk");
 
 /** Read new mail in Inbox and Junk and update statuses: replies, no thanks, bounces. Auto-replies are ignored.
  *  With no `boxes` this reads the one legacy iCloud mailbox exactly as before. With boxes (multi-inbox mode) it reads every
@@ -255,7 +315,7 @@ async function syncBox(db: SupabaseClient, people: Contact[], mb: Mailbox | null
   const firstTs = mb ? Math.min(...mine.flatMap((p) => p.sent.filter((s) => (s.inbox || LEGACY_INBOX) === mb.name).map((s) => s.ts))) : Math.min(...sent.map((p) => p.sent[0].ts));
   const since = new Date(firstTs - 86400000);
   const gmail = !!mb && isGmailHost(mb.imap_host);
-  const folders = ["INBOX", gmail ? GMAIL_SPAM : "Junk"];
+  const folders = ["INBOX", spamFolder(mb)];
   const client = await imap(mb);
   try {
     for (const box of folders) {
@@ -352,7 +412,7 @@ async function syncBox(db: SupabaseClient, people: Contact[], mb: Mailbox | null
       oldest.set(r.contact_id as string, Math.min(oldest.get(r.contact_id as string) ?? Infinity, t));
     }
     if (oldest.size) {
-      const lock = await client.getMailboxLock(gmail ? GMAIL_SENT : "Sent Messages").catch(() => null);
+      const lock = await client.getMailboxLock(sentFolder(mb)).catch(() => null);
       if (lock) {
         try {
           const uids = (await client.search({ since: new Date(Date.now() - 45 * 86400000) }, { uid: true })) || [];
