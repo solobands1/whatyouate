@@ -3,7 +3,7 @@ import { creatorsAdmin, postCards } from "../../../../lib/server/creators";
 import { COLORS } from "../../../../lib/server/discord";
 import { sendStep, sendOwner, syncReplies, syncJoins, FROM_ADDR, type Contact, type Mailbox } from "../../../../lib/server/outreach";
 import {
-  SEND_DAYS, FIRST_PER_DAY, localParts, warmFirst, dueStep, legacyQueue, legacyNext, parseOutreachEnv, legacyFollowInbox, withLegacyFollow,
+  SEND_DAYS, FIRST_PER_DAY, SENDER_TZ, localParts, warmFirst, dueStep, legacyQueue, legacyNext, parseOutreachEnv, legacyFollowInbox, withLegacyFollow,
   planTick, executeSends, readState, noteResume, tripwireReasons, capFor, LEGACY_INBOX, scrub,
   type MultiConfig, type InboxStateDoc,
 } from "../../../../lib/server/outreach_schedule";
@@ -83,6 +83,28 @@ export async function GET(req: Request) {
   }
   const secrets = parsed.mode === "multi" ? parsed.cfg.inboxes.flatMap((i) => [i.pass, i.user]) : [];
 
+  // Snapshot for the owner's Outreach page (column inbox_view, supabase/outreach_view.sql): per-inbox sent today, today's limit,
+  // switched-off flags, and why sending paused. Never contains passwords. Skipped if the column is not applied yet.
+  const hasView = Object.prototype.hasOwnProperty.call(settings, "inbox_view");
+  const writeView = async (reason?: string | null) => {
+    if (!cfg || !hasView) return;
+    const date = localParts(SENDER_TZ).date;
+    const today = (name: string) => people.reduce((n, p) => n + p.sent.filter((t) => (t.inbox || LEGACY_INBOX) === name && localParts(SENDER_TZ, t.ts).date === date).length, 0);
+    const prev = (settings.inbox_view || {}) as { reason?: string | null };
+    const view = {
+      at: new Date().toISOString(),
+      reason: settings.paused ? (reason !== undefined ? reason : prev.reason || null) : null,
+      inboxes: cfg.inboxes.filter((i) => !i.legacy).map((i) => ({
+        name: i.name, address: i.address, sendStart: i.send_start, cap: capFor(i, date), sentToday: today(i.name),
+        disabled: state.inboxes[i.name]?.disabled === true || i.enabled === false, fails: state.inboxes[i.name]?.fails || 0,
+      })),
+      oldInboxSentToday: today(LEGACY_INBOX),
+    };
+    const r = await db.from("outreach_settings").update({ inbox_view: view }).eq("id", 1);
+    if (r.error) log.push("could not save inbox_view: " + r.error.message);
+  };
+  await writeView();
+
   const trip = async (reasons: string[]) => {
     if (settings.paused) return;
     settings.paused = true;
@@ -91,6 +113,7 @@ export async function GET(req: Request) {
     const r = await db.from("outreach_settings").update({ paused: true }).eq("id", 1);
     if (r.error) log.push("ALERT: could not save the pause: " + r.error.message);
     await persist();
+    await writeView(reasons.join("; "));
     await postCards([{ title: "Outreach paused automatically", color: COLORS.blue, description: reasons.map((x) => "• " + x).join("\n") + "\nIt stays paused until you resume it on the owner page." }]).catch(() => {});
   };
   const checkTrip = async () => {
