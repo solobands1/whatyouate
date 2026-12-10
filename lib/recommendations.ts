@@ -2,6 +2,7 @@ import type { MealLog, UserProfile } from "./types";
 import { summarizeDay } from "./summary";
 import { dayKeyFromTs, todayKey } from "./utils";
 import { estimateMaintenance } from "./digestEngine";
+import { isRestrictedFood } from "./dietary";
 
 const SWEET_HINTS = ["yogurt", "fruit", "berries", "granola", "pancake", "cereal", "smoothie", "ice", "dessert"];
 const SAVORY_HINTS = ["chicken", "beef", "rice", "pasta", "salad", "bowl", "sandwich", "egg", "soup", "fish"];
@@ -39,12 +40,7 @@ function tagType(name: string) {
 }
 
 export function buildSuggestions(meals: MealLog[], profile?: UserProfile, signal: SuggestionSignal = "balanced") {
-  const restrictions = (profile?.dietaryRestrictions ?? []).map((r) => r.toLowerCase());
-  const isRestricted = (name: string) => {
-    if (!restrictions.length) return false;
-    const lower = name.toLowerCase();
-    return restrictions.some((r) => lower.includes(r) || r.includes(lower.split(" ")[0]));
-  };
+  const isRestricted = (name: string) => isRestrictedFood(name, profile?.dietaryRestrictions);
 
   // Frequency-ranked history • keyed by lowercase for case-insensitive dedup
   const scores: Record<string, number> = {};

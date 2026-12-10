@@ -35,6 +35,9 @@ export interface FoodFeelingOptions {
   // in that offset, which is how the server matches the phone. When unset, the runtime's own
   // timezone is used, which on the phone is the device's.
   tzOffsetMinutes?: number | null;
+  // True for people who chose "No gluten". Gluten is tagged on everyone's meals, but only they
+  // are shown a link about it.
+  watchGluten?: boolean;
 }
 
 type Clock = { dayKey: (ts: number) => string; hour: (ts: number) => number };
@@ -112,6 +115,7 @@ export function computeFoodFeelingLinks(
 
   const links: FoodFeelingLink[] = [];
   for (const tag of NEGATIVE_FEELING_TAGS) {
+    if (tag === "contains_gluten" && !opts.watchGluten) continue;
     for (const lag of ["same_day", "next_day"] as const) {
       const src = lag === "same_day" ? dayTags : eveTags;
       let withLow = 0, withN = 0, woLow = 0, woN = 0;

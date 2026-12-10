@@ -24,6 +24,7 @@ export const NEGATIVE_FEELING_TAGS = [
   "low_protein",
   "dairy_heavy",
   "very_spicy",
+  "contains_gluten",
 ] as const;
 
 export const POSITIVE_FEELING_TAGS = [
@@ -55,6 +56,7 @@ export const FEELING_TAG_LABEL: Record<FeelingTag, string> = {
   low_protein: "a low-protein meal",
   dairy_heavy: "dairy-heavy food",
   very_spicy: "very spicy food",
+  contains_gluten: "gluten",
   vegetable_forward: "vegetables or leafy greens",
   lean_protein: "lean protein",
   whole_food: "whole, minimally processed food",
@@ -70,7 +72,7 @@ export function sanitizeFeelingTags(input: unknown): FeelingTag[] {
   for (const raw of input) {
     const t = String(raw ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
     if (TAG_SET.has(t) && !out.includes(t as FeelingTag)) out.push(t as FeelingTag);
-    if (out.length >= 6) break;
+    if (out.length >= 7) break;
   }
   return out;
 }

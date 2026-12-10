@@ -12,6 +12,7 @@ import { riseIn } from "../lib/motion";
 import { computeReflectionFacts, REFLECTION_DOT, type ReflectionFacts, type Level, type MetricChange } from "../lib/reflectionFacts";
 import { computeDiscoveryCandidates } from "../lib/discoveries";
 import { computeDaysCompared } from "../lib/dayCompare";
+import { avoidsGluten } from "../lib/dietary";
 import { computeFoodFeelingLinks, foodLinkSentence, CONFIDENCE_CHIP, type FoodFeelingLink } from "../lib/foodFeeling";
 import { computeActiveChanges, type ActiveChange } from "../lib/changes";
 import { getChangeStatuses, setChangeStatus } from "../lib/changeStatus";
@@ -129,7 +130,8 @@ export default function PatternsScreen() {
   const { reflections, habitHistory, meals, workouts, profile, loading: loadingData } = useAppData();
   const facts = useMemo(() => computeReflectionFacts(reflections), [reflections]);
   const daysCompared = useMemo(() => computeDaysCompared(reflections, meals, workouts), [reflections, meals, workouts]);
-  const foodLinks = useMemo(() => computeFoodFeelingLinks(meals, reflections), [meals, reflections]);
+  const watchGluten = avoidsGluten(profile?.dietaryRestrictions);
+  const foodLinks = useMemo(() => computeFoodFeelingLinks(meals, reflections, undefined, { watchGluten }), [meals, reflections, watchGluten]);
   const headline = useMemo(() => patternsHeadline(facts), [facts]);
 
   // AI discoveries: the coach phrases the strongest real co-occurrence counts. Cached per
