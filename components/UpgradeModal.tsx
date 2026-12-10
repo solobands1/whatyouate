@@ -15,6 +15,7 @@ import { Capacitor } from "@capacitor/core";
 import { setPendingReviewFlag, isPromptDone } from "../lib/reviewPrompt";
 import { useAppData } from "./AppDataProvider";
 import WyaaAvatar from "./WyaaAvatar";
+import { avoidsGluten } from "../lib/dietary";
 import { computeFoodFeelingLinks, foodLinkSentence, CONFIDENCE_CHIP } from "../lib/foodFeeling";
 
 export const UPGRADE_EVENT = "wya_show_upgrade";
@@ -65,7 +66,7 @@ export default function UpgradeModal() {
   const [success, setSuccess] = useState(false);
   const [packages, setPackages] = useState<{ monthly: PurchasesPackage | null; yearly: PurchasesPackage | null }>({ monthly: null, yearly: null });
   const [poppedPlan, setPoppedPlan] = useState<"monthly" | "yearly" | null>(null);
-  const { meals, reflections } = useAppData();
+  const { meals, reflections, profile } = useAppData();
 
   const handlePlanSelect = (p: "monthly" | "yearly") => {
     setPlan(p);
@@ -89,7 +90,7 @@ export default function UpgradeModal() {
   // from the same engine and in the same words as Patterns.
   const coach = useMemo(() => {
     if (!open) return null;
-    const top = computeFoodFeelingLinks(meals, reflections)[0] ?? null;
+    const top = computeFoodFeelingLinks(meals, reflections, undefined, { watchGluten: avoidsGluten(profile?.dietaryRestrictions) })[0] ?? null;
     const realMeals = meals.filter((m) => m.analysisJson?.source !== "supplement" && m.status !== "failed").length;
     return {
       finding: top ? { text: foodLinkSentence(top), chip: CONFIDENCE_CHIP[top.confidence] } : null,
@@ -97,7 +98,7 @@ export default function UpgradeModal() {
       mealsLabel: meals.length >= 400 ? `${realMeals}+` : String(realMeals), // the app loads the newest 400
       nights: new Set(reflections.map((r) => r.date)).size,
     };
-  }, [open, meals, reflections]);
+  }, [open, meals, reflections, profile]);
 
   // Load offerings when modal opens
   useEffect(() => {

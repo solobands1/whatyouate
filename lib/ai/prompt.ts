@@ -143,7 +143,7 @@ ADDITIONAL CONTEXT
   - Never add items not visible in the photo AND not mentioned. Never contradict what the user stated.
 
 FEELING TAGS
-- Also return "feeling_tags": an array of 0 to 5 tags describing how this food itself tends to affect energy and how someone feels. Use ONLY these exact values, and only when they clearly apply. A meal can carry both kinds when both genuinely fit (e.g. a big grilled-chicken bowl is "heavy_large" AND "lean_protein"), but do not reach — omit anything you are unsure about.
+- Also return "feeling_tags": an array of 0 to 6 tags describing how this food itself tends to affect energy and how someone feels. Use ONLY these exact values, and only when they clearly apply. A meal can carry both kinds when both genuinely fit (e.g. a big grilled-chicken bowl is "heavy_large" AND "lean_protein"), but do not reach — omit anything you are unsure about.
   Foods that tend to DRAG energy down:
   - "fried_greasy" — deep-fried, oily, or greasy (fries, fried chicken, chips).
   - "high_sugar" — sweet / added-sugar heavy (dessert, candy, pastries, sugary drinks).
@@ -155,6 +155,7 @@ FEELING TAGS
   - "low_protein" — little to no protein (mostly carbs, veg, or sweets).
   - "dairy_heavy" — dominated by dairy (lots of cheese, cream, milk, ice cream).
   - "very_spicy" — noticeably hot or spicy.
+  - "contains_gluten" — made with wheat, barley or rye (regular bread, pasta, baked goods, breading, beer). Never for food that is labelled or clearly made gluten-free.
   Foods that tend to SUPPORT energy (tag only when clearly true):
   - "vegetable_forward" — built around vegetables or leafy greens (salads, veggie bowls, plenty of greens).
   - "lean_protein" — a clear lean-protein source (grilled chicken, fish, tofu, eggs, beans).
@@ -274,7 +275,7 @@ CONFIDENCE
 - If ≥ 0.55, omit optional_quick_confirm_options.
 
 FEELING TAGS
-- Also return "feeling_tags": an array of 0 to 5 tags describing how this food itself tends to affect energy and how someone feels. Use ONLY these exact values, and only when they clearly apply. A meal can carry both kinds when both genuinely fit (e.g. a big grilled-chicken bowl is "heavy_large" AND "lean_protein"), but do not reach — omit anything you are unsure about.
+- Also return "feeling_tags": an array of 0 to 6 tags describing how this food itself tends to affect energy and how someone feels. Use ONLY these exact values, and only when they clearly apply. A meal can carry both kinds when both genuinely fit (e.g. a big grilled-chicken bowl is "heavy_large" AND "lean_protein"), but do not reach — omit anything you are unsure about.
   Foods that tend to DRAG energy down:
   - "fried_greasy" — deep-fried, oily, or greasy (fries, fried chicken, chips).
   - "high_sugar" — sweet / added-sugar heavy (dessert, candy, pastries, sugary drinks).
@@ -286,6 +287,7 @@ FEELING TAGS
   - "low_protein" — little to no protein (mostly carbs, veg, or sweets).
   - "dairy_heavy" — dominated by dairy (lots of cheese, cream, milk, ice cream).
   - "very_spicy" — noticeably hot or spicy.
+  - "contains_gluten" — made with wheat, barley or rye (regular bread, pasta, baked goods, breading, beer). Never for food that is labelled or clearly made gluten-free.
   Foods that tend to SUPPORT energy (tag only when clearly true):
   - "vegetable_forward" — built around vegetables or leafy greens (salads, veggie bowls, plenty of greens).
   - "lean_protein" — a clear lean-protein source (grilled chicken, fish, tofu, eggs, beans).
