@@ -79,13 +79,15 @@ export function bodyText(step: number, c: Pick<Contact, "first_name" | "currency
   return paragraphs(step, c).join("\n\n") + "\n" + TEXT_SIG + "\n\n\n" + FOOTER.join("\n");
 }
 
+// No font, size or colour on the message itself, so it shows in the reader's default font like a hand-typed email.
+// Only the signature and the small footer are styled.
 export function bodyHtml(step: number, c: Pick<Contact, "first_name" | "currency" | "hook">, quoted = "") {
   const ps = paragraphs(step, c)
-    .map((p) => esc(p).replace("whatyouate.app/creators", '<a href="https://whatyouate.app/creators" style="color:#3F7FD6;text-decoration:none;">whatyouate.app/creators</a>'))
+    .map((p) => esc(p).replace("whatyouate.app/creators", '<a href="https://whatyouate.app/creators">whatyouate.app/creators</a>'))
     .map((p, i, a) => `<p style="margin:0 0 ${i === a.length - 1 ? 0 : 14}px 0;">${p}</p>`)
     .join("");
   return (
-    `<div style="font-family:${FONT};font-size:15px;line-height:22px;color:#222222;">${ps}${SIGNATURE_HTML}` +
+    `<div dir="auto">${ps}${SIGNATURE_HTML}` +
     `<p style="margin:26px 0 0 0;font-size:11px;line-height:16px;color:#9AA5B5;">${FOOTER.map(esc).join("<br>")}</p>${quoted}</div>`
   );
 }
@@ -167,12 +169,12 @@ export function replyBodies(text: string, fromAddr: string) {
   const body = text.replace(/\r\n/g, "\n").trimEnd().replace(/\n+[ \t]*[-–]?[ \t]*Dillon[ \t]*$/i, "").trimEnd();
   const html = body.split(/\n{2,}/)
     .map((p) => esc(p).replace(/(?:https:\/\/[^\s<]+[^\s<.,)!?]|(?<![\/@.\w])whatyouate\.app\/creators)/g,
-      (u) => `<a href="${u.startsWith("https://") ? u : "https://" + u}" style="color:#3F7FD6;text-decoration:none;">${u}</a>`))
+      (u) => `<a href="${u.startsWith("https://") ? u : "https://" + u}">${u}</a>`))
     .map((p) => `<p style="margin:0 0 14px 0;">${p.replace(/\n/g, "<br>")}</p>`)
     .join("");
   return {
     text: body + "\n\n" + TEXT_SIG.split(FROM_ADDR).join(fromAddr),
-    html: `<div style="font-family:${FONT};font-size:15px;line-height:22px;color:#222222;">${html}${SIGNATURE_HTML.split(FROM_ADDR).join(fromAddr)}</div>`,
+    html: `<div dir="auto">${html}${SIGNATURE_HTML.split(FROM_ADDR).join(fromAddr)}</div>`,
   };
 }
 
