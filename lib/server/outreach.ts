@@ -161,6 +161,21 @@ export async function sendStep(c: Pick<Contact, "first_name" | "email" | "curren
   return id;
 }
 
+/** An approved reply with the same signature as the outreach emails. The signature already carries the name, so a
+ *  "Dillon" typed at the end of the reply is dropped and the name appears once. */
+export function replyBodies(text: string, fromAddr: string) {
+  const body = text.replace(/\r\n/g, "\n").trimEnd().replace(/\n+[ \t]*[-–]?[ \t]*Dillon[ \t]*$/i, "").trimEnd();
+  const html = body.split(/\n{2,}/)
+    .map((p) => esc(p).replace(/(?:https:\/\/[^\s<]+[^\s<.,)!?]|(?<![\/@.\w])whatyouate\.app\/creators)/g,
+      (u) => `<a href="${u.startsWith("https://") ? u : "https://" + u}" style="color:#3F7FD6;text-decoration:none;">${u}</a>`))
+    .map((p) => `<p style="margin:0 0 14px 0;">${p.replace(/\n/g, "<br>")}</p>`)
+    .join("");
+  return {
+    text: body + "\n\n" + TEXT_SIG.split(FROM_ADDR).join(fromAddr),
+    html: `<div style="font-family:${FONT};font-size:15px;line-height:22px;color:#222222;">${html}${SIGNATURE_HTML.split(FROM_ADDR).join(fromAddr)}</div>`,
+  };
+}
+
 /** Send the owner's approved answer to a creator's reply, in the same thread, from the inbox that emailed them.
  *  With no `inbox` it goes through the legacy iCloud mailbox (threads started before multi-inbox mode). Returns the Message-ID. */
 export async function sendReply(c: Pick<Contact, "email">, text: string, re: { subject: string; messageId: string }, thread: Sent[], inbox?: Partial<InboxCfg> | null) {
@@ -171,7 +186,7 @@ export async function sendReply(c: Pick<Contact, "email">, text: string, re: { s
   const theirs = re.messageId.startsWith("<") ? re.messageId : `<${re.messageId}>`;
   const headers: Record<string, string> = { "In-Reply-To": theirs, References: [...thread.map((t) => t.id), theirs].join(" ") };
   if (box) headers["List-Unsubscribe"] = `<mailto:${box.address}?subject=unsubscribe>`;
-  const opts = { from: fromHeader, to: c.email, replyTo: fromAddr, messageId: id, headers, subject: /^re:/i.test(re.subject) ? re.subject : "Re: " + (re.subject || "Hello"), text };
+  const opts = { from: fromHeader, to: c.email, replyTo: fromAddr, messageId: id, headers, subject: /^re:/i.test(re.subject) ? re.subject : "Re: " + (re.subject || "Hello"), ...replyBodies(text, fromAddr) };
   await transport(box).sendMail(opts);
   if (box && isGmailHost(box.smtp_host)) return id;
   try {
