@@ -166,7 +166,9 @@ export async function sendStep(c: Pick<Contact, "first_name" | "email" | "curren
 /** An approved reply with the same signature as the outreach emails. The signature already carries the name, so a
  *  "Dillon" typed at the end of the reply is dropped and the name appears once. */
 export function replyBodies(text: string, fromAddr: string) {
-  const body = text.replace(/\r\n/g, "\n").trimEnd().replace(/\n+[ \t]*[-–]?[ \t]*Dillon[ \t]*$/i, "").trimEnd();
+  let body = text.replace(/\r\n/g, "\n").trimEnd().replace(/\n+[ \t]*[-–]?[ \t]*Dillon[ \t]*$/i, "").trimEnd();
+  // Every reply closes with "Thanks," (owner, 2026-12-10) unless it already ends with its own sign-off.
+  if (!/\n[ \t]*(thanks|thanks so much|thank you|many thanks|best|best regards|regards|kind regards|warm regards|cheers|take care|talk soon)[ \t]*[,!.]?$/i.test(body)) body += "\n\nThanks,";
   const html = body.split(/\n{2,}/)
     .map((p) => esc(p).replace(/(?:https:\/\/[^\s<]+[^\s<.,)!?]|(?<![\/@.\w])whatyouate\.app\/creators)/g,
       (u) => `<a href="${u.startsWith("https://") ? u : "https://" + u}">${u}</a>`))
