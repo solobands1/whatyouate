@@ -32,7 +32,7 @@ export function inbox(name: string, over: Partial<InboxCfg> = {}): InboxCfg {
 }
 
 export function cfgOf(n = 3, over: Partial<InboxCfg> = {}, settings: Partial<typeof DEFAULT_SETTINGS> = {}): MultiConfig {
-  return { inboxes: Array.from({ length: n }, (_, i) => inbox(`ib${i + 1}`, over)), settings: { ...DEFAULT_SETTINGS, ...settings } };
+  return { inboxes: Array.from({ length: n }, (_, i) => inbox(`ib${i + 1}`, over)), settings: { ...DEFAULT_SETTINGS, new_per_day: 100, ...settings } };
 }
 
 export function contact(i: number, over: Partial<SchedContact> = {}): SchedContact {

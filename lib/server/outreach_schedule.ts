@@ -102,6 +102,8 @@ export type InboxCfg = {
 };
 export type MultiSettings = {
   max_per_tick: number; domain_cap: number; holidays: string[]; inbox_gap_min: [number, number]; day_ceiling: number;
+  /** Most first emails (new creators) in one day across the new inboxes. Follow-ups are on top. */
+  new_per_day: number;
   bounce_rate: number; min_sample: number; complaints: number; fail_streak: number;
 };
 export type MultiConfig = { inboxes: InboxCfg[]; settings: MultiSettings };
@@ -110,7 +112,7 @@ export const DEFAULT_HOLIDAYS = [
   "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-31", "2027-01-01", "2027-02-15", "2027-05-24",
   "2027-05-31", "2027-07-01", "2027-07-05", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25"];
 export const DEFAULT_SETTINGS: MultiSettings = {
-  max_per_tick: 2, domain_cap: 60, holidays: DEFAULT_HOLIDAYS, inbox_gap_min: [10, 25], day_ceiling: 60,
+  max_per_tick: 2, domain_cap: 60, holidays: DEFAULT_HOLIDAYS, inbox_gap_min: [10, 25], day_ceiling: 60, new_per_day: 10,
   bounce_rate: 0.04, min_sample: 25, complaints: 2, fail_streak: 3,
 };
 
@@ -121,7 +123,7 @@ export type EnvParse =
 
 const INBOX_KEYS = new Set(["name", "address", "domain", "display_name", "smtp_host", "smtp_port", "imap_host", "imap_port", "user", "pass",
   "send_start", "daily_cap", "ramp_start", "ramp_step", "enabled"]);
-const SETTINGS_KEYS = new Set(["max_per_tick", "domain_cap", "holidays", "inbox_gap_min", "day_ceiling"]);
+const SETTINGS_KEYS = new Set(["max_per_tick", "domain_cap", "holidays", "inbox_gap_min", "day_ceiling", "new_per_day"]);
 
 export function parseDate(s: unknown): string | null {
   if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
@@ -202,6 +204,7 @@ export function parseOutreachEnv(env: { OUTREACH_INBOXES?: string; OUTREACH_SETT
         if (o.max_per_tick !== undefined) { const v = int(o.max_per_tick, 1, 4); if (v === null) errors.push("OUTREACH_SETTINGS: max_per_tick must be 1 to 4"); else settings.max_per_tick = v; }
         if (o.domain_cap !== undefined) { const v = int(o.domain_cap, 1, 500); if (v === null) errors.push("OUTREACH_SETTINGS: domain_cap must be 1 to 500"); else settings.domain_cap = v; }
         if (o.day_ceiling !== undefined) { const v = int(o.day_ceiling, 1, 500); if (v === null) errors.push("OUTREACH_SETTINGS: day_ceiling must be 1 to 500"); else settings.day_ceiling = v; }
+        if (o.new_per_day !== undefined) { const v = int(o.new_per_day, 1, 100); if (v === null) errors.push("OUTREACH_SETTINGS: new_per_day must be 1 to 100"); else settings.new_per_day = v; }
         if (o.holidays !== undefined) {
           if (!Array.isArray(o.holidays) || o.holidays.some((h) => !parseDate(h))) errors.push("OUTREACH_SETTINGS: holidays must be a list of dates like 2026-12-25");
           else settings.holidays = o.holidays as string[];
@@ -343,7 +346,7 @@ export function planTick<C extends SchedContact>(a: {
   const totalCap = real.reduce((s, i) => s + capFor(i, date), 0);
   const followsDue = queue.filter((x) => x.step > 1).length;
   // The old 12-new-of-35 rule scaled to today's total, but never holding back new emails while no follow-up needs the room.
-  const firstCap = Math.max(Math.ceil((totalCap * FIRST_PER_DAY) / TOTAL_PER_DAY), totalCap - followsDue);
+  const firstCap = Math.min(cfg.settings.new_per_day, Math.max(Math.ceil((totalCap * FIRST_PER_DAY) / TOTAL_PER_DAY), totalCap - followsDue));
 
   const eligible = () => cfg.inboxes.filter((ib) => {
     if (!active(ib, state)) return false;

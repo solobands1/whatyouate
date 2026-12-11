@@ -52,8 +52,10 @@ Optional per inbox: `daily_cap` (default 35, highest allowed 50), `ramp_start` (
 Optional second setting, `OUTREACH_SETTINGS` (all fields optional):
 
 ```
-{"max_per_tick": 2, "domain_cap": 60, "inbox_gap_min": [10, 25], "holidays": ["2026-12-24", "2026-12-25"]}
+{"new_per_day": 10, "max_per_tick": 2, "domain_cap": 60, "inbox_gap_min": [10, 25], "holidays": ["2026-12-24", "2026-12-25"]}
 ```
+
+`new_per_day` is the most new creators emailed in one day (default 10). Follow-ups are sent on top of it.
 
 If you set `holidays`, it replaces the built-in list (Dec 24, 25, 28, 31, Jan 1, then the 2027 holidays), so list them all.
 
