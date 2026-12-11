@@ -218,6 +218,19 @@ test("first-email limit scales with the day's total, and does not hold back new 
   assert.equal(alone.length, 24, "all of the ramped capacity goes to new emails when nothing else is due");
 });
 
+test("new creators: 10 a day by default however much room there is, and follow-ups go on top", () => {
+  assert.equal(DEFAULT_SETTINGS.new_per_day, 10);
+  const cfg = cfgOf(3, { ramp_start: 35, ramp_step: 0 }, { max_per_tick: 4, domain_cap: 500, new_per_day: DEFAULT_SETTINGS.new_per_day });
+  const firsts = Array.from({ length: 100 }, (_, i) => contact(i));
+  const due = Array.from({ length: 20 }, (_, i) => contact(500 + i, { status: "sent", sent: sentOn(addDays(MON, -5), "10:00", 1, ["ib1", "ib2", "ib3"][i % 3]) }));
+  const out = runDay([...firsts, ...due], cfg, MON);
+  assert.equal(out.filter((s) => s.step === 1).length, 10);
+  assert.equal(out.filter((s) => s.step === 2).length, 20);
+  const set = parseOutreachEnv({ OUTREACH_INBOXES: good(), OUTREACH_SETTINGS: '{"new_per_day":15}' });
+  assert.ok(set.mode === "multi" && set.cfg.settings.new_per_day === 15);
+  assert.equal(parseOutreachEnv({ OUTREACH_INBOXES: good(), OUTREACH_SETTINGS: '{"new_per_day":0}' }).mode, "invalid");
+});
+
 test("warm-first: creators the owner commented on go first, and uncommented ones wait while a warm one still has time today", () => {
   const cfg = cfgOf(1);
   const ppl = [contact(1), contact(2, { commented_at: "2026-12-01T00:00:00Z" }), contact(3)];
